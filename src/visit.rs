@@ -5,10 +5,11 @@ use crate::qptr::{self, QPtrAttr, QPtrMemUsage, QPtrMemUsageKind, QPtrOp, QPtrUs
 use crate::{
     AddrSpace, Attr, AttrSet, AttrSetDef, Const, ConstDef, ConstKind, ControlNode, ControlNodeDef,
     ControlNodeKind, ControlNodeOutputDecl, ControlRegion, ControlRegionDef,
-    ControlRegionInputDecl, DataInstDef, DataInstForm, DataInstFormDef, DataInstKind, DeclDef,
-    DiagMsgPart, EntityListIter, ExportKey, Exportee, Func, FuncDecl, FuncDefBody, FuncParam,
-    GlobalVar, GlobalVarDecl, GlobalVarDefBody, Import, Module, ModuleDebugInfo, ModuleDialect,
-    SelectionKind, Type, TypeDef, TypeKind, TypeOrConst, Value, cfg, spv,
+    ControlRegionInputDecl, DataInstDef, DataInstForm, DataInstFormDef, DataInstInput,
+    DataInstKind, DeclDef, DiagMsgPart, EntityListIter, ExportKey, Exportee, Func, FuncDecl,
+    FuncDefBody, FuncParam, GlobalVar, GlobalVarDecl, GlobalVarDefBody, Import, Module,
+    ModuleDebugInfo, ModuleDialect, SelectionKind, Type, TypeDef, TypeKind, TypeOrConst, Value,
+    cfg, spv,
 };
 
 // FIXME(eddyb) `Sized` bound shouldn't be needed but removing it requires
@@ -520,8 +521,11 @@ impl InnerVisit for DataInstDef {
 
         visitor.visit_attr_set_use(*attrs);
         visitor.visit_data_inst_form_use(*form);
-        for v in inputs {
-            visitor.visit_value_use(v);
+        for input in inputs {
+            match input {
+                DataInstInput::Value(v) => visitor.visit_value_use(v),
+                DataInstInput::Type(ty) => visitor.visit_type_use(*ty),
+            }
         }
     }
 }

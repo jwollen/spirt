@@ -869,7 +869,38 @@ pub struct DataInstDef {
     pub form: DataInstForm,
 
     // FIXME(eddyb) change the inline size of this to fit most instructions.
-    pub inputs: SmallVec<[Value; 2]>,
+    pub inputs: SmallVec<[DataInstInput; 2]>,
+}
+
+impl DataInstDef {
+    pub fn value_inputs(&self) -> impl Iterator<Item = &Value> {
+        self.inputs.iter().filter_map(|input| match input {
+            DataInstInput::Value(value) => Some(value),
+            _ => None,
+        })
+    }
+
+    pub fn value_inputs_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        self.inputs.iter_mut().filter_map(|input| match input {
+            DataInstInput::Value(value) => Some(value),
+            _ => None,
+        })
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+pub enum DataInstInput {
+    Value(Value),
+    Type(Type),
+}
+
+impl DataInstInput {
+    pub fn unwrap_value(self) -> Value {
+        match self {
+            DataInstInput::Value(value) => value,
+            _ => panic!("input is not a value"),
+        }
+    }
 }
 
 /// Interned handle for a [`DataInstFormDef`](crate::DataInstFormDef)

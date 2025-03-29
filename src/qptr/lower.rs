@@ -8,8 +8,9 @@ use crate::qptr::{QPtrAttr, QPtrOp, shapes};
 use crate::transform::{InnerInPlaceTransform, Transformed, Transformer};
 use crate::{
     AddrSpace, AttrSet, AttrSetDef, Const, ConstDef, ConstKind, Context, ControlNode,
-    ControlNodeKind, DataInst, DataInstDef, DataInstForm, DataInstFormDef, DataInstKind, Diag,
-    FuncDecl, GlobalVarDecl, OrdAssertEq, Type, TypeKind, TypeOrConst, Value, spv,
+    ControlNodeKind, DataInst, DataInstDef, DataInstForm, DataInstFormDef, DataInstInput,
+    DataInstKind, Diag, FuncDecl, GlobalVarDecl, OrdAssertEq, Type, TypeKind, TypeOrConst, Value,
+    spv,
 };
 use smallvec::SmallVec;
 use std::cell::Cell;
@@ -266,17 +267,17 @@ impl QPtrChainStep {
     fn into_data_inst_kind_and_inputs(
         self,
         in_qptr: Value,
-    ) -> (DataInstKind, SmallVec<[Value; 2]>) {
+    ) -> (DataInstKind, SmallVec<[DataInstInput; 2]>) {
         let Self { op, dyn_idx } = self;
-        (op.into(), [in_qptr].into_iter().chain(dyn_idx).collect())
+        (op.into(), [in_qptr].into_iter().chain(dyn_idx).map(DataInstInput::Value).collect())
     }
 }
 
 impl LowerFromSpvPtrInstsInFunc<'_> {
-    fn try_lower_access_chain(
+    fn try_lower_access_chain<'a>(
         &self,
         mut layout: TypeLayout,
-        indices: &[Value],
+        indices: impl IntoIterator<Item = &'a Value>,
     ) -> Result<SmallVec<[QPtrChainStep; 4]>, LowerError> {
         // FIXME(eddyb) pass in the `AddrSpace` to determine this correctly.
         let is_logical_addressing = true;
@@ -288,8 +289,8 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
         };
 
         let mut steps: SmallVec<[QPtrChainStep; 4]> = SmallVec::new();
-        let mut indices = indices.iter().copied();
-        while indices.len() > 0 {
+        let mut indices = indices.into_iter().copied().peekable();
+        while indices.peek().is_some() {
             let (mut op, component_layout) = match layout {
                 TypeLayout::Handle(shapes::Handle::Opaque(_)) => {
                     return Err(LowerError(Diag::bug([
@@ -451,7 +452,7 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
                 _ => unreachable!(),
             };
             assert_eq!(data_inst_def.inputs.len(), 1);
-            let ptr = data_inst_def.inputs[0];
+            let ptr = data_inst_def.inputs[0].unwrap_value();
             let (_, pointee_type) =
                 self.lowerer.as_spv_ptr_type(func.at(ptr).type_of(cx)).ok_or_else(|| {
                     LowerError(Diag::bug(["pointer input not an `OpTypePointer`".into()]))
@@ -516,7 +517,7 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
         .contains(&spv_inst.opcode)
         {
             // FIXME(eddyb) avoid erasing the "inbounds" qualifier.
-            let base_ptr = data_inst_def.inputs[0];
+            let base_ptr = data_inst_def.inputs[0].unwrap_value();
             let (_, base_pointee_type) =
                 self.lowerer.as_spv_ptr_type(func.at(base_ptr).type_of(cx)).ok_or_else(|| {
                     LowerError(Diag::bug(["pointer input not an `OpTypePointer`".into()]))
@@ -535,8 +536,10 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
                     self.lowerer.layout_of(base_pointee_type)?
                 };
 
-            let mut steps =
-                self.try_lower_access_chain(access_chain_base_layout, &data_inst_def.inputs[1..])?;
+            let mut steps = self.try_lower_access_chain(
+                access_chain_base_layout,
+                data_inst_def.value_inputs().skip(1),
+            )?;
             // HACK(eddyb) noop cases should probably not use any `DataInst`s at all,
             // but that would require the ability to replace all uses of a `Value`.
             let final_step =
@@ -576,7 +579,7 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
             }
             final_step.into_data_inst_kind_and_inputs(ptr)
         } else if spv_inst.opcode == wk.OpBitcast {
-            let input = data_inst_def.inputs[0];
+            let input = data_inst_def.inputs[0].unwrap_value();
             // Pointer-to-pointer casts are noops on `qptr`.
             if self.lowerer.as_spv_ptr_type(func.at(input).type_of(cx)).is_some()
                 && self.lowerer.as_spv_ptr_type(output_type.unwrap()).is_some()
@@ -632,16 +635,18 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
         let mut old_and_new_attrs = None;
         let get_old_attrs = || AttrSetDef { attrs: cx[data_inst_def.attrs].attrs.clone() };
 
-        for (input_idx, &v) in data_inst_def.inputs.iter().enumerate() {
-            if let Some((_, pointee)) = self.lowerer.as_spv_ptr_type(func.at(v).type_of(cx)) {
-                old_and_new_attrs.get_or_insert_with(get_old_attrs).attrs.insert(
-                    QPtrAttr::ToSpvPtrInput {
-                        input_idx: input_idx.try_into().unwrap(),
-                        pointee: OrdAssertEq(pointee),
-                    }
-                    .into(),
-                );
-            }
+        for (input_idx, &input) in data_inst_def.inputs.iter().enumerate() {
+            if let DataInstInput::Value(v) = input {
+                if let Some((_, pointee)) = self.lowerer.as_spv_ptr_type(func.at(v).type_of(cx)) {
+                    old_and_new_attrs.get_or_insert_with(get_old_attrs).attrs.insert(
+                        QPtrAttr::ToSpvPtrInput {
+                            input_idx: input_idx.try_into().unwrap(),
+                            pointee: OrdAssertEq(pointee),
+                        }
+                        .into(),
+                    );
+                }
+            };
         }
         if let Some(output_type) = data_inst_form_def.output_type {
             if let Some((addr_space, pointee)) = self.lowerer.as_spv_ptr_type(output_type) {

@@ -913,7 +913,7 @@ impl<'a> InferUsage<'a> {
                                     data_inst_def.inputs.iter().zip(&callee_results.param_usages)
                                 {
                                     if let Some(param_usage) = param_usage {
-                                        generate_usage(self, arg, param_usage.clone());
+                                        generate_usage(self, arg.unwrap_value(), param_usage.clone());
                                     }
                                 }
                             }
@@ -943,7 +943,7 @@ impl<'a> InferUsage<'a> {
                     DataInstKind::QPtr(QPtrOp::HandleArrayIndex) => {
                         generate_usage(
                             self,
-                            data_inst_def.inputs[0],
+                            data_inst_def.inputs[0].unwrap_value(),
                             output_usage
                                 .unwrap_or_else(|| {
                                     Err(AnalysisError(Diag::bug([
@@ -961,7 +961,7 @@ impl<'a> InferUsage<'a> {
                     DataInstKind::QPtr(QPtrOp::BufferData) => {
                         generate_usage(
                             self,
-                            data_inst_def.inputs[0],
+                            data_inst_def.inputs[0].unwrap_value(),
                             output_usage
                                 .unwrap_or(Ok(QPtrUsage::Memory(QPtrMemUsage::UNUSED)))
                                 .and_then(|usage| {
@@ -1003,7 +1003,7 @@ impl<'a> InferUsage<'a> {
                         };
                         generate_usage(
                             self,
-                            data_inst_def.inputs[0],
+                            data_inst_def.inputs[0].unwrap_value(),
                             Ok(QPtrUsage::Handles(shapes::Handle::Buffer(
                                 AddrSpace::Handles,
                                 buf_data_usage,
@@ -1013,7 +1013,7 @@ impl<'a> InferUsage<'a> {
                     &DataInstKind::QPtr(QPtrOp::Offset(offset)) => {
                         generate_usage(
                             self,
-                            data_inst_def.inputs[0],
+                            data_inst_def.inputs[0].unwrap_value(),
                             output_usage
                                 .unwrap_or(Ok(QPtrUsage::Memory(QPtrMemUsage::UNUSED)))
                                 .and_then(|usage| {
@@ -1055,7 +1055,7 @@ impl<'a> InferUsage<'a> {
                     DataInstKind::QPtr(QPtrOp::DynOffset { stride, index_bounds }) => {
                         generate_usage(
                             self,
-                            data_inst_def.inputs[0],
+                            data_inst_def.inputs[0].unwrap_value(),
                             output_usage
                                 .unwrap_or(Ok(QPtrUsage::Memory(QPtrMemUsage::UNUSED)))
                                 .and_then(|usage| {
@@ -1111,13 +1111,13 @@ impl<'a> InferUsage<'a> {
                         let (op_name, access_type) = match op {
                             QPtrOp::Load => ("Load", data_inst_form_def.output_type.unwrap()),
                             QPtrOp::Store => {
-                                ("Store", func_at_inst.at(data_inst_def.inputs[1]).type_of(&cx))
+                                ("Store", func_at_inst.at(data_inst_def.inputs[1].unwrap_value()).type_of(&cx))
                             }
                             _ => unreachable!(),
                         };
                         generate_usage(
                             self,
-                            data_inst_def.inputs[0],
+                            data_inst_def.inputs[0].unwrap_value(),
                             self.layout_cache
                                 .layout_of(access_type)
                                 .map_err(|LayoutError(e)| AnalysisError(e))
@@ -1163,7 +1163,7 @@ impl<'a> InferUsage<'a> {
                                     let ty = pointee.0;
                                     generate_usage(
                                         self,
-                                        data_inst_def.inputs[input_idx as usize],
+                                        data_inst_def.inputs[input_idx as usize].unwrap_value(),
                                         self.layout_cache
                                             .layout_of(ty)
                                             .map_err(|LayoutError(e)| AnalysisError(e))

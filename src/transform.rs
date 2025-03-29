@@ -5,10 +5,11 @@ use crate::qptr::{self, QPtrAttr, QPtrMemUsage, QPtrMemUsageKind, QPtrOp, QPtrUs
 use crate::{
     AddrSpace, Attr, AttrSet, AttrSetDef, Const, ConstDef, ConstKind, ControlNode, ControlNodeDef,
     ControlNodeKind, ControlNodeOutputDecl, ControlRegion, ControlRegionDef,
-    ControlRegionInputDecl, DataInst, DataInstDef, DataInstForm, DataInstFormDef, DataInstKind,
-    DeclDef, EntityListIter, ExportKey, Exportee, Func, FuncDecl, FuncDefBody, FuncParam,
-    GlobalVar, GlobalVarDecl, GlobalVarDefBody, Import, Module, ModuleDebugInfo, ModuleDialect,
-    OrdAssertEq, SelectionKind, Type, TypeDef, TypeKind, TypeOrConst, Value, cfg, spv,
+    ControlRegionInputDecl, DataInst, DataInstDef, DataInstForm, DataInstFormDef, DataInstInput,
+    DataInstKind, DeclDef, EntityListIter, ExportKey, Exportee, Func, FuncDecl, FuncDefBody,
+    FuncParam, GlobalVar, GlobalVarDecl, GlobalVarDefBody, Import, Module, ModuleDebugInfo,
+    ModuleDialect, OrdAssertEq, SelectionKind, Type, TypeDef, TypeKind, TypeOrConst, Value, cfg,
+    spv,
 };
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -701,8 +702,11 @@ impl InnerInPlaceTransform for FuncAtMut<'_, DataInst> {
 
         transformer.transform_attr_set_use(*attrs).apply_to(attrs);
         transformer.transform_data_inst_form_use(*form).apply_to(form);
-        for v in inputs {
-            transformer.transform_value_use(v).apply_to(v);
+        for input in inputs {
+            match input {
+                DataInstInput::Value(v) => transformer.transform_value_use(v).apply_to(v),
+                DataInstInput::Type(ty) => transformer.transform_type_use(*ty).apply_to(ty),
+            }
         }
     }
 }

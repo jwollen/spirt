@@ -5,9 +5,9 @@ use crate::spv::{self, spec};
 use crate::{
     AddrSpace, Attr, AttrSet, Const, ConstDef, ConstKind, Context, ControlNodeDef, ControlNodeKind,
     ControlRegion, ControlRegionDef, ControlRegionInputDecl, DataInstDef, DataInstFormDef,
-    DataInstKind, DeclDef, Diag, EntityDefs, EntityList, ExportKey, Exportee, Func, FuncDecl,
-    FuncDefBody, FuncParam, FxIndexMap, GlobalVarDecl, GlobalVarDefBody, Import, InternedStr,
-    Module, SelectionKind, Type, TypeDef, TypeKind, TypeOrConst, Value, cfg, print,
+    DataInstInput, DataInstKind, DeclDef, Diag, EntityDefs, EntityList, ExportKey, Exportee, Func,
+    FuncDecl, FuncDefBody, FuncParam, FxIndexMap, GlobalVarDecl, GlobalVarDefBody, Import,
+    InternedStr, Module, SelectionKind, Type, TypeDef, TypeKind, TypeOrConst, Value, cfg, print,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -838,6 +838,7 @@ impl Module {
             #[derive(Copy, Clone)]
             enum LocalIdDef {
                 Value(Value),
+                Type(Type),
                 BlockLabel(ControlRegion),
             }
 
@@ -1056,7 +1057,7 @@ impl Module {
                     if opcode == wk.OpLabel {
                         current_block = match local_id_defs[&result_id.unwrap()] {
                             LocalIdDef::BlockLabel(control_region) => control_region,
-                            LocalIdDef::Value(_) => unreachable!(),
+                            LocalIdDef::Value(_) | LocalIdDef::Type(_) => unreachable!(),
                         };
                         continue;
                     }
@@ -1143,11 +1144,19 @@ impl Module {
                 let lookup_global_or_local_id_for_data_or_control_inst_input =
                     |id| match id_defs.get(&id) {
                         Some(&IdDef::Const(ct)) => Ok(LocalIdDef::Value(Value::Const(ct))),
-                        Some(id_def @ IdDef::Type(_)) => Err(invalid(&format!(
-                            "unsupported use of {} as an operand for \
-                             an instruction in a function",
-                            id_def.descr(&cx),
-                        ))),
+                        Some(&IdDef::Type(ty)) => {
+                            // TODO(jwollen): In the future there might be instructions allowing pointer-type operands.
+                            // For now just handle non-pointer types, as they don't need any additional analysis.
+                            if let TypeKind::SpvInst { ref spv_inst, .. } = cx[ty].kind {
+                                if spv_inst.opcode == wk.OpTypePointer {
+                                    return Err(invalid(
+                                        "unsupported use of a pointer type as an operand for \
+                                        an instruction in a function"
+                                    ));
+                                }
+                            }
+                            Ok(LocalIdDef::Type(ty))
+                        }
                         Some(id_def @ IdDef::Func(_)) => Err(invalid(&format!(
                             "unsupported use of {} outside `OpFunctionCall`",
                             id_def.descr(&cx),
@@ -1217,7 +1226,7 @@ impl Module {
                     // to be able to have an entry in `local_id_defs`.
                     let region = match local_id_defs[&result_id.unwrap()] {
                         LocalIdDef::BlockLabel(region) => region,
-                        LocalIdDef::Value(_) => unreachable!(),
+                        LocalIdDef::Value(_) | LocalIdDef::Type(_) => unreachable!(),
                     };
                     let details = &block_details[&region];
                     assert_eq!(details.label_id, result_id.unwrap());
@@ -1306,6 +1315,10 @@ impl Module {
                     let phi_value_id_to_value = |phi_key: &PhiKey, id| {
                         match lookup_global_or_local_id_for_data_or_control_inst_input(id)? {
                             LocalIdDef::Value(v) => Ok(v),
+                            LocalIdDef::Type(_) => Err(invalid(&format!(
+                                "unsupported use of type as the value for {}",
+                                descr_phi_case(phi_key)
+                            ))),
                             LocalIdDef::BlockLabel { .. } => Err(invalid(&format!(
                                 "unsupported use of block label as the value for {}",
                                 descr_phi_case(phi_key)
@@ -1356,7 +1369,9 @@ impl Module {
                                     used_id,
                                 )? {
                                     LocalIdDef::Value(v) => Ok(v),
-                                    LocalIdDef::BlockLabel(_) => unreachable!(),
+                                    LocalIdDef::BlockLabel(_) | LocalIdDef::Type(_) => {
+                                        unreachable!()
+                                    }
                                 }
                             }),
                         );
@@ -1380,6 +1395,7 @@ impl Module {
                                 }
                                 inputs.push(v);
                             }
+                            LocalIdDef::Type(_) => unreachable!(),
                             LocalIdDef::BlockLabel(target) => {
                                 record_cfg_edge(target)?;
                                 targets.push(target);
@@ -1454,7 +1470,9 @@ impl Module {
                         let loop_merge_target =
                             match lookup_global_or_local_id_for_data_or_control_inst_input(ids[0])?
                             {
-                                LocalIdDef::Value(_) => return Err(invalid("expected label ID")),
+                                LocalIdDef::Value(_) | LocalIdDef::Type(_) => {
+                                    return Err(invalid("expected label ID"));
+                                }
                                 LocalIdDef::BlockLabel(target) => target,
                             };
 
@@ -1547,7 +1565,8 @@ impl Module {
                             .map(|&id| {
                                 match lookup_global_or_local_id_for_data_or_control_inst_input(id)?
                                 {
-                                    LocalIdDef::Value(v) => Ok(v),
+                                    LocalIdDef::Value(v) => Ok(DataInstInput::Value(v)),
+                                    LocalIdDef::Type(ty) => Ok(DataInstInput::Type(ty)),
                                     LocalIdDef::BlockLabel { .. } => Err(invalid(
                                         "unsupported use of block label as a value, \
                                          in non-terminator instruction",

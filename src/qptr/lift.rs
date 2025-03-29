@@ -8,8 +8,8 @@ use crate::qptr::{QPtrAttr, QPtrMemUsage, QPtrMemUsageKind, QPtrOp, QPtrUsage, s
 use crate::transform::{InnerInPlaceTransform, InnerTransform, Transformed, Transformer};
 use crate::{
     AddrSpace, Attr, AttrSet, AttrSetDef, Const, ConstDef, ConstKind, Context, ControlNode,
-    ControlNodeKind, DataInst, DataInstDef, DataInstFormDef, DataInstKind, DeclDef, Diag,
-    DiagLevel, EntityDefs, EntityOrientedDenseMap, Func, FuncDecl, FxIndexMap, GlobalVar,
+    ControlNodeKind, DataInst, DataInstDef, DataInstFormDef, DataInstInput, DataInstKind, DeclDef,
+    Diag, DiagLevel, EntityDefs, EntityOrientedDenseMap, Func, FuncDecl, FxIndexMap, GlobalVar,
     GlobalVarDecl, Module, Type, TypeDef, TypeKind, TypeOrConst, Value, spv,
 };
 use smallvec::SmallVec;
@@ -449,7 +449,8 @@ impl LiftToSpvPtrInstsInFunc<'_> {
         };
         let replacement_data_inst_def = match &data_inst_form_def.kind {
             &DataInstKind::FuncCall(_callee) => {
-                for &v in &data_inst_def.inputs {
+                for &i in &data_inst_def.inputs {
+                    let v = i.unwrap_value();
                     if self.lifter.as_spv_ptr_type(type_of_val(v)).is_some() {
                         return Err(LiftError(Diag::bug([
                             "unimplemented calls with pointer args".into(),
@@ -485,7 +486,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
             }
             DataInstKind::QPtr(QPtrOp::HandleArrayIndex) => {
                 let (addr_space, layout) =
-                    type_of_val_as_spv_ptr_with_layout(data_inst_def.inputs[0])?;
+                    type_of_val_as_spv_ptr_with_layout(data_inst_def.inputs[0].unwrap_value())?;
                 let handle = match layout {
                     // FIXME(eddyb) standardize variant order in enum/match.
                     TypeLayout::HandleArray(handle, _) => handle,
@@ -512,7 +513,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                 }
             }
             DataInstKind::QPtr(QPtrOp::BufferData) => {
-                let buf_ptr = data_inst_def.inputs[0];
+                let buf_ptr = data_inst_def.inputs[0].unwrap_value();
                 let (addr_space, buf_layout) = type_of_val_as_spv_ptr_with_layout(buf_ptr)?;
 
                 let buf_data_layout = match buf_layout {
@@ -539,7 +540,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                 }
             }
             &DataInstKind::QPtr(QPtrOp::BufferDynLen { fixed_base_size, dyn_unit_stride }) => {
-                let buf_ptr = data_inst_def.inputs[0];
+                let buf_ptr = data_inst_def.inputs[0].unwrap_value();
                 let (_, buf_layout) = type_of_val_as_spv_ptr_with_layout(buf_ptr)?;
 
                 let buf_data_layout = match buf_layout {
@@ -584,7 +585,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                 }
             }
             &DataInstKind::QPtr(QPtrOp::Offset(offset)) => {
-                let base_ptr = data_inst_def.inputs[0];
+                let base_ptr = data_inst_def.inputs[0].unwrap_value();
                 let (addr_space, layout) = type_of_val_as_spv_ptr_with_layout(base_ptr)?;
                 let mut layout = match layout {
                     TypeLayout::Handle(_) | TypeLayout::HandleArray(..) => {
@@ -596,7 +597,8 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                     .ok()
                     .ok_or_else(|| LiftError(Diag::bug(["negative offset".into()])))?;
 
-                let mut access_chain_inputs: SmallVec<_> = [base_ptr].into_iter().collect();
+                let mut access_chain_inputs: SmallVec<_> =
+                    [base_ptr].into_iter().map(DataInstInput::Value).collect();
                 // FIXME(eddyb) deduplicate with access chain loop for Load/Store.
                 while offset > 0 {
                     let idx = {
@@ -640,8 +642,9 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                             format!("{idx} not representable as a positive s32").into()
                         ]))
                     })?;
-                    access_chain_inputs
-                        .push(Value::Const(self.lifter.const_u32(idx_as_i32 as u32)));
+                    access_chain_inputs.push(DataInstInput::Value(Value::Const(
+                        self.lifter.const_u32(idx_as_i32 as u32),
+                    )));
 
                     match &layout.components {
                         Components::Scalar => unreachable!(),
@@ -687,7 +690,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                 }
             }
             DataInstKind::QPtr(QPtrOp::DynOffset { stride, index_bounds }) => {
-                let base_ptr = data_inst_def.inputs[0];
+                let base_ptr = data_inst_def.inputs[0].unwrap_value();
                 let (addr_space, layout) = type_of_val_as_spv_ptr_with_layout(base_ptr)?;
                 let mut layout = match layout {
                     TypeLayout::Handle(_) | TypeLayout::HandleArray(..) => {
@@ -696,7 +699,8 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                     TypeLayout::Concrete(mem_layout) => mem_layout,
                 };
 
-                let mut access_chain_inputs: SmallVec<_> = [base_ptr].into_iter().collect();
+                let mut access_chain_inputs: SmallVec<_> =
+                    [base_ptr].into_iter().map(DataInstInput::Value).collect();
                 loop {
                     if let Components::Elements { stride: layout_stride, elem, fixed_len } =
                         &layout.components
@@ -750,8 +754,9 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                             format!("{idx} not representable as a positive s32").into()
                         ]))
                     })?;
-                    access_chain_inputs
-                        .push(Value::Const(self.lifter.const_u32(idx_as_i32 as u32)));
+                    access_chain_inputs.push(DataInstInput::Value(Value::Const(
+                        self.lifter.const_u32(idx_as_i32 as u32),
+                    )));
 
                     layout = match &layout.components {
                         Components::Scalar => unreachable!(),
@@ -773,14 +778,16 @@ impl LiftToSpvPtrInstsInFunc<'_> {
             DataInstKind::QPtr(op @ (QPtrOp::Load | QPtrOp::Store)) => {
                 let (spv_opcode, access_type) = match op {
                     QPtrOp::Load => (wk.OpLoad, data_inst_form_def.output_type.unwrap()),
-                    QPtrOp::Store => (wk.OpStore, type_of_val(data_inst_def.inputs[1])),
+                    QPtrOp::Store => {
+                        (wk.OpStore, type_of_val(data_inst_def.inputs[1].unwrap_value()))
+                    }
                     _ => unreachable!(),
                 };
 
                 // FIXME(eddyb) written in a more general style for future deduplication.
                 let maybe_ajustment = {
                     let input_idx = 0;
-                    let ptr = data_inst_def.inputs[input_idx];
+                    let ptr = data_inst_def.inputs[input_idx].unwrap_value();
                     let (addr_space, pointee_layout) = type_of_val_as_spv_ptr_with_layout(ptr)?;
                     self.maybe_adjust_pointer_for_access(
                         ptr,
@@ -803,8 +810,10 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                 // FIXME(eddyb) written in a more general style for future deduplication.
                 for (input_idx, mut access_chain_data_inst_def) in maybe_ajustment {
                     // HACK(eddyb) account for `deferred_ptr_noops` interactions.
-                    self.resolve_deferred_ptr_noop_uses(&mut access_chain_data_inst_def.inputs);
-                    self.add_value_uses(&access_chain_data_inst_def.inputs);
+                    self.resolve_deferred_ptr_noop_uses(
+                        &mut access_chain_data_inst_def.value_inputs_mut(),
+                    );
+                    self.add_value_uses(access_chain_data_inst_def.value_inputs());
 
                     let access_chain_data_inst = func_at_data_inst
                         .reborrow()
@@ -827,7 +836,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                     }
 
                     new_data_inst_def.inputs[input_idx] =
-                        Value::DataInstOutput(access_chain_data_inst);
+                        DataInstInput::Value(Value::DataInstOutput(access_chain_data_inst));
                 }
 
                 new_data_inst_def
@@ -845,7 +854,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                             let input_idx = usize::try_from(input_idx).unwrap();
                             let expected_pointee_type = expected_pointee_type.0;
 
-                            let input_ptr = data_inst_def.inputs[input_idx];
+                            let input_ptr = data_inst_def.inputs[input_idx].unwrap_value();
                             let (input_ptr_addr_space, input_pointee_layout) =
                                 type_of_val_as_spv_ptr_with_layout(input_ptr)?;
 
@@ -878,8 +887,10 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                 // FIXME(eddyb) deduplicate with `Load`/`Store`.
                 for (input_idx, mut access_chain_data_inst_def) in to_spv_ptr_input_adjustments {
                     // HACK(eddyb) account for `deferred_ptr_noops` interactions.
-                    self.resolve_deferred_ptr_noop_uses(&mut access_chain_data_inst_def.inputs);
-                    self.add_value_uses(&access_chain_data_inst_def.inputs);
+                    self.resolve_deferred_ptr_noop_uses(
+                        &mut access_chain_data_inst_def.value_inputs_mut(),
+                    );
+                    self.add_value_uses(access_chain_data_inst_def.value_inputs());
 
                     let access_chain_data_inst = func_at_data_inst
                         .reborrow()
@@ -902,7 +913,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                     }
 
                     new_data_inst_def.inputs[input_idx] =
-                        Value::DataInstOutput(access_chain_data_inst);
+                        DataInstInput::Value(Value::DataInstOutput(access_chain_data_inst));
                 }
 
                 if let Some((addr_space, pointee_type)) = from_spv_ptr_output {
@@ -936,10 +947,11 @@ impl LiftToSpvPtrInstsInFunc<'_> {
 
         // The access type might be merely a prefix of the pointee type,
         // requiring injecting an extra `OpAccessChain` to "dig in".
-        let mut access_chain_inputs: SmallVec<_> = [ptr].into_iter().collect();
+        let mut access_chain_inputs: SmallVec<_> =
+            [ptr].into_iter().map(DataInstInput::Value).collect();
 
         if let TypeLayout::HandleArray(handle, _) = pointee_layout {
-            access_chain_inputs.push(Value::Const(self.lifter.const_u32(0)));
+            access_chain_inputs.push(DataInstInput::Value(Value::Const(self.lifter.const_u32(0))));
             pointee_layout = TypeLayout::Handle(handle);
         }
         match (pointee_layout, access_layout) {
@@ -1008,8 +1020,9 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                             format!("{idx} not representable as a positive s32").into()
                         ]))
                     })?;
-                    access_chain_inputs
-                        .push(Value::Const(self.lifter.const_u32(idx_as_i32 as u32)));
+                    access_chain_inputs.push(DataInstInput::Value(Value::Const(
+                        self.lifter.const_u32(idx_as_i32 as u32),
+                    )));
 
                     pointee_layout = match &pointee_layout.components {
                         Components::Scalar => unreachable!(),
@@ -1039,7 +1052,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
     /// This **does not** update `data_inst_use_counts` - in order to do that,
     /// you must call `self.remove_value_uses(values)` beforehand, and then also
     /// call `self.after_value_uses(values)` afterwards.
-    fn resolve_deferred_ptr_noop_uses(&self, values: &mut [Value]) {
+    fn resolve_deferred_ptr_noop_uses<'a>(&self, values: impl IntoIterator<Item = &'a mut Value>) {
         for v in values {
             // FIXME(eddyb) the loop could theoretically be avoided, but that'd
             // make tracking use counts harder.
@@ -1056,7 +1069,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
 
     // FIXME(eddyb) these are only this whacky because an `u32` is being
     // encoded as `Option<NonZeroU32>` for (dense) map entry reasons.
-    fn add_value_uses(&mut self, values: &[Value]) {
+    fn add_value_uses<'a>(&mut self, values: impl IntoIterator<Item = &'a Value>) {
         for &v in values {
             if let Value::DataInstOutput(data_inst) = v {
                 let count = self.data_inst_use_counts.entry(data_inst);
@@ -1066,7 +1079,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
             }
         }
     }
-    fn remove_value_uses(&mut self, values: &[Value]) {
+    fn remove_value_uses<'a>(&mut self, values: impl IntoIterator<Item = &'a Value>) {
         for &v in values {
             if let Value::DataInstOutput(data_inst) = v {
                 let count = self.data_inst_use_counts.entry(data_inst);
@@ -1138,10 +1151,10 @@ impl Transformer for LiftToSpvPtrInstsInFunc<'_> {
                         // HACK(eddyb) this whole dance ensures that use counts
                         // remain accurate, no matter what rewrites occur.
                         let data_inst_def = func_at_inst.def();
-                        self.remove_value_uses(&data_inst_def.inputs);
+                        self.remove_value_uses(data_inst_def.value_inputs());
                         *data_inst_def = new_def;
-                        self.resolve_deferred_ptr_noop_uses(&mut data_inst_def.inputs);
-                        self.add_value_uses(&data_inst_def.inputs);
+                        self.resolve_deferred_ptr_noop_uses(data_inst_def.value_inputs_mut());
+                        self.add_value_uses(data_inst_def.value_inputs());
                     }
                     Err(LiftError(e)) => {
                         let data_inst_def = func_at_inst.def();
@@ -1196,7 +1209,7 @@ impl Transformer for LiftToSpvPtrInstsInFunc<'_> {
                         _ => unreachable!(),
                     }
 
-                    self.remove_value_uses(&func_def_body.at(inst).def().inputs);
+                    self.remove_value_uses(func_def_body.at(inst).def().value_inputs());
                 }
             }
         }

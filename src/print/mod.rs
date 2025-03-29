@@ -26,11 +26,11 @@ use crate::visit::{InnerVisit, Visit, Visitor};
 use crate::{
     AddrSpace, Attr, AttrSet, AttrSetDef, Const, ConstDef, ConstKind, Context, ControlNode,
     ControlNodeDef, ControlNodeKind, ControlNodeOutputDecl, ControlRegion, ControlRegionDef,
-    ControlRegionInputDecl, DataInst, DataInstDef, DataInstForm, DataInstFormDef, DataInstKind,
-    DeclDef, Diag, DiagLevel, DiagMsgPart, EntityListIter, ExportKey, Exportee, Func, FuncDecl,
-    FuncParam, FxIndexMap, FxIndexSet, GlobalVar, GlobalVarDecl, GlobalVarDefBody, Import, Module,
-    ModuleDebugInfo, ModuleDialect, OrdAssertEq, SelectionKind, Type, TypeDef, TypeKind,
-    TypeOrConst, Value, cfg, spv,
+    ControlRegionInputDecl, DataInst, DataInstDef, DataInstForm, DataInstFormDef, DataInstInput,
+    DataInstKind, DeclDef, Diag, DiagLevel, DiagMsgPart, EntityListIter, ExportKey, Exportee, Func,
+    FuncDecl, FuncParam, FxIndexMap, FxIndexSet, GlobalVar, GlobalVarDecl, GlobalVarDefBody,
+    Import, Module, ModuleDebugInfo, ModuleDialect, OrdAssertEq, SelectionKind, Type, TypeDef,
+    TypeKind, TypeOrConst, Value, cfg, spv,
 };
 use arrayvec::ArrayVec;
 use itertools::Either;
@@ -3090,7 +3090,8 @@ impl Print for ControlNodeOutputDecl {
 impl Print for FuncAt<'_, DataInst> {
     type Output = pretty::Fragment;
     fn print(&self, printer: &Printer<'_>) -> pretty::Fragment {
-        let DataInstDef { attrs, form, inputs } = self.def();
+        let data_inst = self.def();
+        let DataInstDef { attrs, form, inputs } = data_inst;
 
         let attrs = attrs.print(printer);
 
@@ -3106,14 +3107,18 @@ impl Print for FuncAt<'_, DataInst> {
                 printer.declarative_keyword_style().apply("call").into(),
                 " ".into(),
                 func.print(printer),
-                pretty::join_comma_sep("(", inputs.iter().map(|v| v.print(printer)), ")"),
+                pretty::join_comma_sep(
+                    "(",
+                    inputs.iter().map(|v| v.unwrap_value().print(printer)),
+                    ")",
+                ),
             ]),
 
             DataInstKind::QPtr(op) => {
                 let (qptr_input, extra_inputs) = match op {
                     // HACK(eddyb) `FuncLocalVar` should probably not even be in `QPtrOp`.
                     QPtrOp::FuncLocalVar(_) => (None, &inputs[..]),
-                    _ => (Some(inputs[0]), &inputs[1..]),
+                    _ => (Some(inputs[0].unwrap_value()), &inputs[1..]),
                 };
                 let (name, extra_inputs): (_, SmallVec<[_; 1]>) = match op {
                     QPtrOp::FuncLocalVar(mem_layout) => {
@@ -3140,7 +3145,7 @@ impl Print for FuncAt<'_, DataInst> {
                             .chain(extra_inputs.first().map(|&init| {
                                 pretty::Fragment::new([
                                     printer.pretty_named_argument_prefix("initializer"),
-                                    init.print(printer),
+                                    init.unwrap_value().print(printer),
                                 ])
                             }))
                             .collect(),
@@ -3151,7 +3156,7 @@ impl Print for FuncAt<'_, DataInst> {
                         assert_eq!(extra_inputs.len(), 1);
                         (
                             "handle_array_index",
-                            [extra_inputs[0].print(printer)].into_iter().collect(),
+                            [extra_inputs[0].unwrap_value().print(printer)].into_iter().collect(),
                         )
                     }
                     QPtrOp::BufferData => {
@@ -3200,7 +3205,7 @@ impl Print for FuncAt<'_, DataInst> {
                         (
                             "dyn_offset",
                             [pretty::Fragment::new([
-                                extra_inputs[0].print(printer),
+                                extra_inputs[0].unwrap_value().print(printer),
                                 " × ".into(),
                                 printer.numeric_literal_style().apply(format!("{stride}")).into(),
                             ])]
@@ -3215,7 +3220,10 @@ impl Print for FuncAt<'_, DataInst> {
                     }
                     QPtrOp::Store => {
                         assert_eq!(extra_inputs.len(), 1);
-                        ("store", [extra_inputs[0].print(printer)].into_iter().collect())
+                        (
+                            "store",
+                            [extra_inputs[0].unwrap_value().print(printer)].into_iter().collect(),
+                        )
                     }
                 };
 
@@ -3237,7 +3245,7 @@ impl Print for FuncAt<'_, DataInst> {
                 printer.spv_op_style(),
                 inst.opcode,
                 &inst.imms,
-                inputs.iter().map(|v| v.print(printer)),
+                data_inst.value_inputs().map(|v| v.print(printer)),
             ),
             &DataInstKind::SpvExtInst { ext_set, inst } => {
                 let spv_spec = spv::spec::Spec::get();
@@ -3319,7 +3327,9 @@ impl Print for FuncAt<'_, DataInst> {
                     .filter(|inst_desc| {
                         inst_desc.is_debuginfo && output_use_to_print_as_lhs.is_none()
                     })
-                    .and_then(|_| inputs.iter().copied().map(pseudo_imm_from_value).collect());
+                    .and_then(|_| {
+                        data_inst.value_inputs().copied().map(pseudo_imm_from_value).collect()
+                    });
                 let printing_debuginfo_as_comment = debuginfo_with_pseudo_imm_inputs.is_some();
 
                 let [spv_base_style, string_literal_style, numeric_literal_style] =
@@ -3399,7 +3409,12 @@ impl Print for FuncAt<'_, DataInst> {
                     } else {
                         pretty::join_comma_sep(
                             "(",
-                            inputs.iter().zip(operand_names).map(|(&input, name)| {
+                            inputs.iter().zip(operand_names).filter_map(|(&input, name)| {
+                                let input = match input {
+                                    DataInstInput::Value(v) => v,
+                                    DataInstInput::Type(_) => return None,
+                                };
+
                                 // HACK(eddyb) no need to wrap strings in `OpString(...)`.
                                 let printed_input = match pseudo_imm_from_value(input) {
                                     Some(PseudoImm::Str(s)) => printer.pretty_string_literal(s),
@@ -3408,7 +3423,7 @@ impl Print for FuncAt<'_, DataInst> {
                                 let name = Some(name)
                                     .filter(|name| !name.is_empty())
                                     .and_then(|name| printer.sanitize_spv_operand_name(name));
-                                if let Some(name) = name {
+                                Some(if let Some(name) = name {
                                     pretty::Fragment::new([
                                         // HACK(eddyb) this duplicates part of
                                         // `Printer::pretty_named_argument_prefix`,
@@ -3421,7 +3436,7 @@ impl Print for FuncAt<'_, DataInst> {
                                     ])
                                 } else {
                                     printed_input
-                                }
+                                })
                             }),
                             ")",
                         )

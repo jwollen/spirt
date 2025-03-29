@@ -6,10 +6,10 @@ use crate::visit::{InnerVisit, Visitor};
 use crate::{
     AddrSpace, Attr, AttrSet, Const, ConstDef, ConstKind, Context, ControlNode, ControlNodeKind,
     ControlNodeOutputDecl, ControlRegion, ControlRegionInputDecl, DataInst, DataInstDef,
-    DataInstForm, DataInstFormDef, DataInstKind, DeclDef, EntityList, ExportKey, Exportee, Func,
-    FuncDecl, FuncParam, FxIndexMap, FxIndexSet, GlobalVar, GlobalVarDefBody, Import, Module,
-    ModuleDebugInfo, ModuleDialect, SelectionKind, Type, TypeDef, TypeKind, TypeOrConst, Value,
-    cfg,
+    DataInstForm, DataInstFormDef, DataInstInput, DataInstKind, DeclDef, EntityList, ExportKey,
+    Exportee, Func, FuncDecl, FuncParam, FxIndexMap, FxIndexSet, GlobalVar, GlobalVarDefBody,
+    Import, Module, ModuleDebugInfo, ModuleDialect, SelectionKind, Type, TypeDef, TypeKind,
+    TypeOrConst, Value, cfg,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
@@ -1107,6 +1107,11 @@ impl LazyInst<'_, '_> {
             Value::DataInstOutput(inst) => parent_func.data_inst_output_ids[&inst],
         };
 
+        let input_to_id = |parent_func: &FuncLifting<'_>, input| match input {
+            DataInstInput::Value(v) => value_to_id(parent_func, v),
+            DataInstInput::Type(ty) => ids.globals[&Global::Type(ty)],
+        };
+
         let (result_id, attrs, _) = self.result_id_attrs_and_import(module, ids);
         let inst = match self {
             Self::Global(global) => match global {
@@ -1259,7 +1264,7 @@ impl LazyInst<'_, '_> {
                     result_id,
                     ids: extra_initial_id_operand
                         .into_iter()
-                        .chain(data_inst_def.inputs.iter().map(|&v| value_to_id(parent_func, v)))
+                        .chain(data_inst_def.inputs.iter().map(|&i| input_to_id(parent_func, i)))
                         .collect(),
                 }
             }
