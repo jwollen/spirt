@@ -484,10 +484,10 @@ impl FuncAt<'_, ControlRegion> {
         let region = self.position;
         f(CfgCursor { point: CfgPoint::RegionEntry(region), parent })?;
         for func_at_control_node in self.at_children() {
-            func_at_control_node.rev_post_order_try_for_each_inner(f, &CfgCursor {
-                point: ControlParent::Region(region),
-                parent,
-            })?;
+            func_at_control_node.rev_post_order_try_for_each_inner(
+                f,
+                &CfgCursor { point: ControlParent::Region(region), parent },
+            )?;
         }
         f(CfgCursor { point: CfgPoint::RegionExit(region), parent })
     }
@@ -907,14 +907,17 @@ impl<'a> FuncLifting<'a> {
                     // they start being tracked.
                     if target_phis.is_empty() {
                         let extra_insts = mem::take(extra_insts);
-                        let new_terminator = mem::replace(new_terminator, Terminator {
-                            attrs: Default::default(),
-                            kind: Cow::Owned(cfg::ControlInstKind::Unreachable),
-                            inputs: Default::default(),
-                            targets: Default::default(),
-                            target_phi_values: Default::default(),
-                            merge: None,
-                        });
+                        let new_terminator = mem::replace(
+                            new_terminator,
+                            Terminator {
+                                attrs: Default::default(),
+                                kind: Cow::Owned(cfg::ControlInstKind::Unreachable),
+                                inputs: Default::default(),
+                                targets: Default::default(),
+                                target_phi_values: Default::default(),
+                                merge: None,
+                            },
+                        );
                         *target_use_count = 0;
 
                         let combined_block = &mut blocks[block_idx];
@@ -1154,6 +1157,16 @@ impl LazyInst<'_, '_> {
                                     spv::Imm::Short(wk.StorageClass, sc)
                                 }
                             };
+                            let opcode = match cx[ct_def.ty].kind {
+                                TypeKind::SpvInst { ref spv_inst, .. }
+                                    if spv_inst.opcode == wk.OpTypeUntypedPointerKHR =>
+                                {
+                                    wk.OpUntypedVariableKHR
+                                }
+                                _ => wk.OpVariable,
+                            };
+                            let data_type =
+                                gv_decl.data_type.map(|ty| ids.globals[&Global::Type(ty)]);
                             let initializer = match gv_decl.def {
                                 DeclDef::Imported(_) => None,
                                 DeclDef::Present(GlobalVarDefBody { initializer }) => initializer
@@ -1161,12 +1174,12 @@ impl LazyInst<'_, '_> {
                             };
                             spv::InstWithIds {
                                 without_ids: spv::Inst {
-                                    opcode: wk.OpVariable,
+                                    opcode,
                                     imms: iter::once(storage_class).collect(),
                                 },
                                 result_type_id: Some(ids.globals[&Global::Type(ct_def.ty)]),
                                 result_id,
-                                ids: initializer.into_iter().collect(),
+                                ids: data_type.into_iter().chain(initializer).collect(),
                             }
                         }
 

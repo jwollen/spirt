@@ -560,6 +560,7 @@ impl<'a> Visitor<'a> for Plan<'a> {
                 GlobalVarDecl {
                     attrs,
                     type_of_ptr_to: _,
+                    data_type,
                     shape: None,
                     addr_space: AddrSpace::SpvStorageClass(_),
                     def,
@@ -568,6 +569,9 @@ impl<'a> Visitor<'a> for Plan<'a> {
             ) => {
                 self.visit_attr_set_use(*attrs);
                 self.visit_type_use(pointee_type);
+                if let Some(data_type) = data_type {
+                    self.visit_type_use(*data_type);
+                }
                 def.inner_visit_with(self);
             }
 
@@ -1839,9 +1843,10 @@ impl Print for spv::Dialect {
                             printer.pretty_spv_print_tokens_for_operand({
                                 let mut tokens = spv::print::operand_from_imms(cap_imms(cap));
                                 tokens.tokens.drain(..tokens.tokens.len() - 1);
-                                assert!(matches!(tokens.tokens[..], [
-                                    spv::print::Token::EnumerandName(_)
-                                ]));
+                                assert!(matches!(
+                                    tokens.tokens[..],
+                                    [spv::print::Token::EnumerandName(_)]
+                                ));
                                 tokens
                             })
                         });
@@ -1970,8 +1975,12 @@ impl Print for spv::ModuleDebugInfo {
                                                             printer.pretty_string_literal(
                                                                 &printer.cx[file],
                                                             ),
-                                                            pretty::join_space(":", [printer
-                                                                .pretty_string_literal(contents)]),
+                                                            pretty::join_space(
+                                                                ":",
+                                                                [printer.pretty_string_literal(
+                                                                    contents,
+                                                                )],
+                                                            ),
                                                         ])
                                                     })
                                                     .map(|entry| {
@@ -2203,16 +2212,14 @@ impl Print for Attr {
                         "to_spv_ptr_input",
                         pretty::Fragment::new([pretty::join_comma_sep(
                             "(",
-                            [
-                                pretty::Fragment::new([
-                                    printer.pretty_named_argument_prefix("input_idx"),
-                                    printer
-                                        .numeric_literal_style()
-                                        .apply(format!("{input_idx}"))
-                                        .into(),
-                                ]),
-                                pointee.0.print(printer),
-                            ],
+                            std::iter::once(pretty::Fragment::new([
+                                printer.pretty_named_argument_prefix("input_idx"),
+                                printer
+                                    .numeric_literal_style()
+                                    .apply(format!("{input_idx}"))
+                                    .into(),
+                            ]))
+                            .chain(pointee.map(|ty| ty.0.print(printer))),
                             ")",
                         )]),
                     ),
@@ -2221,7 +2228,8 @@ impl Print for Attr {
                         "from_spv_ptr_output",
                         pretty::join_comma_sep(
                             "(",
-                            [addr_space.0.print(printer), pointee.0.print(printer)],
+                            std::iter::once(addr_space.0.print(printer))
+                                .chain(pointee.map(|ty| ty.0.print(printer))),
                             ")",
                         ),
                     ),
@@ -2618,7 +2626,7 @@ impl Print for Import {
 impl Print for GlobalVarDecl {
     type Output = AttrsAndDef;
     fn print(&self, printer: &Printer<'_>) -> AttrsAndDef {
-        let Self { attrs, type_of_ptr_to, shape, addr_space, def } = self;
+        let Self { attrs, type_of_ptr_to, shape, data_type, addr_space, def } = self;
 
         let wk = &spv::spec::Spec::get().well_known;
 
@@ -2719,9 +2727,20 @@ impl Print for GlobalVarDecl {
                 qptr::shapes::GlobalVarShape::TypedInterface(ty) => {
                     printer.pretty_type_ascription_suffix(ty)
                 }
+                qptr::shapes::GlobalVarShape::Untyped => pretty::Fragment::default(), // TODO
             },
             TypeKind::SpvInst { spv_inst, type_and_const_inputs }
-                if spv_inst.opcode == wk.OpTypePointer =>
+                if spv_inst.opcode == wk.OpTypePointer
+                    || spv_inst.opcode == wk.OpTypeUntypedPointerKHR =>
+            {
+                match type_and_const_inputs[..] {
+                    [TypeOrConst::Type(ty)] => printer.pretty_type_ascription_suffix(ty),
+                    [] if spv_inst.opcode == wk.OpTypeUntypedPointerKHR => "".into(),
+                    _ => unreachable!(),
+                }
+            }
+            TypeKind::SpvInst { spv_inst, type_and_const_inputs }
+                if spv_inst.opcode == wk.OpTypeUntypedPointerKHR =>
             {
                 match type_and_const_inputs[..] {
                     [TypeOrConst::Type(ty)] => printer.pretty_type_ascription_suffix(ty),
@@ -2994,10 +3013,13 @@ impl Print for FuncAt<'_, ControlNode> {
                 let (inputs_header, body_suffix) = if !inputs.is_empty() {
                     let input_decls_and_uses =
                         inputs.iter().enumerate().map(|(input_idx, input)| {
-                            (input, Value::ControlRegionInput {
-                                region: *body,
-                                input_idx: input_idx.try_into().unwrap(),
-                            })
+                            (
+                                input,
+                                Value::ControlRegionInput {
+                                    region: *body,
+                                    input_idx: input_idx.try_into().unwrap(),
+                                },
+                            )
                         });
                     (
                         pretty::join_comma_sep(

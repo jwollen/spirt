@@ -1160,6 +1160,11 @@ impl<'a> InferUsage<'a> {
                         for attr in &cx[data_inst_def.attrs].attrs {
                             match *attr {
                                 Attr::QPtr(QPtrAttr::ToSpvPtrInput { input_idx, pointee }) => {
+                                    // TODO(jwollen) Fully untyped is also a valid usage i.e. for heaps
+                                    let Some(pointee) = pointee else {
+                                        continue;
+                                    };
+
                                     let ty = pointee.0;
                                     generate_usage(
                                         self,

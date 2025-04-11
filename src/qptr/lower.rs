@@ -50,48 +50,57 @@ impl<'a> LowerFromSpvPtrs<'a> {
                 shapes::Handle::Buffer(addr_space, buf.mem_layout)
             }
         };
-        let mut shape_result = self.layout_of(pointee_type).and_then(|layout| {
-            Ok(match layout {
-                TypeLayout::Handle(handle) => shapes::GlobalVarShape::Handles {
-                    handle: handle_layout_to_handle(handle),
-                    fixed_count: Some(NonZeroU32::new(1).unwrap()),
-                },
-                TypeLayout::HandleArray(handle, fixed_count) => shapes::GlobalVarShape::Handles {
-                    handle: handle_layout_to_handle(handle),
-                    fixed_count,
-                },
-                TypeLayout::Concrete(concrete) => {
-                    if concrete.mem_layout.dyn_unit_stride.is_some() {
-                        return Err(LowerError(Diag::err([
-                            "global variable cannot have dynamically sized type `".into(),
-                            pointee_type.into(),
-                            "`".into(),
-                        ])));
-                    }
-                    match global_var_decl.addr_space {
-                        // These SPIR-V Storage Classes are defined to require
-                        // exact types, either because they're `BuiltIn`s, or
-                        // for "interface matching" between pipeline stages.
-                        AddrSpace::SpvStorageClass(sc)
-                            if [
-                                wk.Input,
-                                wk.Output,
-                                wk.IncomingRayPayloadKHR,
-                                wk.IncomingCallableDataKHR,
-                                wk.HitAttributeKHR,
-                                wk.RayPayloadKHR,
-                                wk.CallableDataKHR,
-                            ]
-                            .contains(&sc) =>
-                        {
-                            shapes::GlobalVarShape::TypedInterface(pointee_type)
-                        }
 
-                        _ => shapes::GlobalVarShape::UntypedData(concrete.mem_layout.fixed_base),
+        let mut shape_result = if let Some(pointee_type) = pointee_type {
+            self.layout_of(pointee_type).and_then(|layout| {
+                Ok(match layout {
+                    TypeLayout::Handle(handle) => shapes::GlobalVarShape::Handles {
+                        handle: handle_layout_to_handle(handle),
+                        fixed_count: Some(NonZeroU32::new(1).unwrap()),
+                    },
+                    TypeLayout::HandleArray(handle, fixed_count) => {
+                        shapes::GlobalVarShape::Handles {
+                            handle: handle_layout_to_handle(handle),
+                            fixed_count,
+                        }
                     }
-                }
+                    TypeLayout::Concrete(concrete) => {
+                        if concrete.mem_layout.dyn_unit_stride.is_some() {
+                            return Err(LowerError(Diag::err([
+                                "global variable cannot have dynamically sized type `".into(),
+                                pointee_type.into(),
+                                "`".into(),
+                            ])));
+                        }
+                        match global_var_decl.addr_space {
+                            // These SPIR-V Storage Classes are defined to require
+                            // exact types, either because they're `BuiltIn`s, or
+                            // for "interface matching" between pipeline stages.
+                            AddrSpace::SpvStorageClass(sc)
+                                if [
+                                    wk.Input,
+                                    wk.Output,
+                                    wk.IncomingRayPayloadKHR,
+                                    wk.IncomingCallableDataKHR,
+                                    wk.HitAttributeKHR,
+                                    wk.RayPayloadKHR,
+                                    wk.CallableDataKHR,
+                                ]
+                                .contains(&sc) =>
+                            {
+                                shapes::GlobalVarShape::TypedInterface(pointee_type)
+                            }
+
+                            _ => {
+                                shapes::GlobalVarShape::UntypedData(concrete.mem_layout.fixed_base)
+                            }
+                        }
+                    }
+                })
             })
-        });
+        } else {
+            Ok(shapes::GlobalVarShape::Untyped)
+        };
         if let Ok(shapes::GlobalVarShape::Handles { handle, .. }) = &mut shape_result {
             match handle {
                 shapes::Handle::Opaque(_) => {
@@ -146,24 +155,26 @@ impl<'a> LowerFromSpvPtrs<'a> {
         EraseSpvPtrs { lowerer: self }.in_place_transform_func_decl(func_decl);
     }
 
-    /// Returns `Some` iff `ty` is a SPIR-V `OpTypePointer`.
+    /// Returns `Some` iff `ty` is a SPIR-V `OpTypePointer` or `OpTypeUntypedPointer`.
     //
     // FIXME(eddyb) deduplicate with `qptr::lift`.
     //
     // FIXME(eddyb) consider using the storage class to determine whether a
     // `Block`-annotated type is a buffer or just interface nonsense.
     // (!!! may cause bad interactions with storage class inference `Generic` abuse)
-    fn as_spv_ptr_type(&self, ty: Type) -> Option<(AddrSpace, Type)> {
+    fn as_spv_ptr_type(&self, ty: Type) -> Option<(AddrSpace, Option<Type>)> {
         match &self.cx[ty].kind {
             TypeKind::SpvInst { spv_inst, type_and_const_inputs }
-                if spv_inst.opcode == self.wk.OpTypePointer =>
+                if spv_inst.opcode == self.wk.OpTypePointer
+                    || spv_inst.opcode == self.wk.OpTypeUntypedPointerKHR =>
             {
                 let sc = match spv_inst.imms[..] {
                     [spv::Imm::Short(_, sc)] => sc,
                     _ => unreachable!(),
                 };
                 let pointee = match type_and_const_inputs[..] {
-                    [TypeOrConst::Type(elem_type)] => elem_type,
+                    [TypeOrConst::Type(elem_type)] => Some(elem_type),
+                    [] => None,
                     _ => unreachable!(),
                 };
                 Some((AddrSpace::SpvStorageClass(sc), pointee))
@@ -419,10 +430,13 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
 
         let replacement_kind_and_inputs = if spv_inst.opcode == wk.OpVariable {
             assert!(data_inst_def.inputs.len() <= 1);
-            let (_, var_data_type) =
-                self.lowerer.as_spv_ptr_type(output_type.unwrap()).ok_or_else(|| {
-                    LowerError(Diag::bug(["output type not an `OpTypePointer`".into()]))
-                })?;
+            let (_, var_data_type) = self
+                .lowerer
+                .as_spv_ptr_type(output_type.unwrap())
+                .ok_or_else(|| LowerError(Diag::bug(["output type not an pointer".into()])))?;
+            let var_data_type = var_data_type.ok_or_else(|| {
+                LowerError(Diag::bug(["output type not an `OpTypePointer`".into()]))
+            })?;
             match self.lowerer.layout_of(var_data_type)? {
                 TypeLayout::Concrete(concrete) if concrete.mem_layout.dyn_unit_stride.is_none() => {
                     (
@@ -432,6 +446,8 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
                 }
                 _ => return Ok(Transformed::Unchanged),
             }
+        } else if spv_inst.opcode == wk.OpUntypedVariableKHR {
+            return Ok(Transformed::Unchanged);
         } else if spv_inst.opcode == wk.OpLoad {
             // FIXME(eddyb) support memory operands somehow.
             if !spv_inst.imms.is_empty() {
@@ -446,17 +462,26 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
             }
             assert_eq!(data_inst_def.inputs.len(), 2);
             (QPtrOp::Store.into(), data_inst_def.inputs.clone())
-        } else if spv_inst.opcode == wk.OpArrayLength {
+        } else if spv_inst.opcode == wk.OpArrayLength
+            || spv_inst.opcode == wk.OpUntypedArrayLengthKHR
+        {
+            let pointee_type = if spv_inst.opcode == wk.OpArrayLength {
+                assert_eq!(data_inst_def.inputs.len(), 1);
+                let ptr = data_inst_def.inputs[0].unwrap_value();
+                let (_, pointee_type) =
+                    self.lowerer.as_spv_ptr_type(func.at(ptr).type_of(cx)).ok_or_else(|| {
+                        LowerError(Diag::bug(["pointer input not an `OpTypePointer`".into()]))
+                    })?;
+                pointee_type.unwrap()
+            } else {
+                assert_eq!(data_inst_def.inputs.len(), 2);
+                data_inst_def.inputs[0].unwrap_type()
+            };
+
             let field_idx = match spv_inst.imms[..] {
                 [spv::Imm::Short(_, field_idx)] => field_idx,
                 _ => unreachable!(),
             };
-            assert_eq!(data_inst_def.inputs.len(), 1);
-            let ptr = data_inst_def.inputs[0].unwrap_value();
-            let (_, pointee_type) =
-                self.lowerer.as_spv_ptr_type(func.at(ptr).type_of(cx)).ok_or_else(|| {
-                    LowerError(Diag::bug(["pointer input not an `OpTypePointer`".into()]))
-                })?;
 
             let buf_data_layout = match self.lowerer.layout_of(pointee_type)? {
                 TypeLayout::Handle(shapes::Handle::Buffer(_, buf)) => buf,
@@ -513,15 +538,33 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
             wk.OpInBoundsAccessChain,
             wk.OpPtrAccessChain,
             wk.OpInBoundsPtrAccessChain,
+            wk.OpUntypedAccessChainKHR,
+            wk.OpUntypedInBoundsAccessChainKHR,
+            wk.OpUntypedPtrAccessChainKHR,
+            wk.OpUntypedInBoundsPtrAccessChainKHR,
         ]
         .contains(&spv_inst.opcode)
         {
             // FIXME(eddyb) avoid erasing the "inbounds" qualifier.
-            let base_ptr = data_inst_def.inputs[0].unwrap_value();
-            let (_, base_pointee_type) =
-                self.lowerer.as_spv_ptr_type(func.at(base_ptr).type_of(cx)).ok_or_else(|| {
-                    LowerError(Diag::bug(["pointer input not an `OpTypePointer`".into()]))
-                })?;
+            let (base_ptr, base_pointee_type) = if [
+                wk.OpAccessChain,
+                wk.OpInBoundsAccessChain,
+                wk.OpPtrAccessChain,
+                wk.OpInBoundsPtrAccessChain,
+            ]
+            .contains(&spv_inst.opcode)
+            {
+                let base_ptr = data_inst_def.inputs[0].unwrap_value();
+                let (_, base_pointee_type) =
+                    self.lowerer.as_spv_ptr_type(func.at(base_ptr).type_of(cx)).ok_or_else(
+                        || LowerError(Diag::bug(["pointer input not an `OpTypePointer`".into()])),
+                    )?;
+                (base_ptr, base_pointee_type.unwrap())
+            } else {
+                let base_pointee_type = data_inst_def.inputs[0].unwrap_type();
+                let base_ptr = data_inst_def.inputs[1].unwrap_value();
+                (base_ptr, base_pointee_type)
+            };
 
             // HACK(eddyb) for `OpPtrAccessChain`, this pretends to be indexing
             // a `OpTypeRuntimeArray`, with the original type as the element type.
@@ -641,7 +684,7 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
                     old_and_new_attrs.get_or_insert_with(get_old_attrs).attrs.insert(
                         QPtrAttr::ToSpvPtrInput {
                             input_idx: input_idx.try_into().unwrap(),
-                            pointee: OrdAssertEq(pointee),
+                            pointee: pointee.map(OrdAssertEq),
                         }
                         .into(),
                     );
@@ -653,7 +696,7 @@ impl LowerFromSpvPtrInstsInFunc<'_> {
                 old_and_new_attrs.get_or_insert_with(get_old_attrs).attrs.insert(
                     QPtrAttr::FromSpvPtrOutput {
                         addr_space: OrdAssertEq(addr_space),
-                        pointee: OrdAssertEq(pointee),
+                        pointee: pointee.map(OrdAssertEq),
                     }
                     .into(),
                 );

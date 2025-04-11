@@ -127,6 +127,7 @@ def_well_known! {
         OpTypeStruct,
         OpTypeForwardPointer,
         OpTypePointer,
+        OpTypeUntypedPointerKHR,
         OpTypeFunction,
         OpTypeImage,
         OpTypeSampler,
@@ -139,6 +140,7 @@ def_well_known! {
         OpUndef,
 
         OpVariable,
+        OpUntypedVariableKHR,
 
         OpFunction,
         OpFunctionParameter,
@@ -165,6 +167,11 @@ def_well_known! {
         OpInBoundsAccessChain,
         OpPtrAccessChain,
         OpInBoundsPtrAccessChain,
+        OpUntypedArrayLengthKHR,
+        OpUntypedAccessChainKHR,
+        OpUntypedInBoundsAccessChainKHR,
+        OpUntypedPtrAccessChainKHR,
+        OpUntypedInBoundsPtrAccessChainKHR,
         OpBitcast,
     ],
     operand_kind: OperandKind = [

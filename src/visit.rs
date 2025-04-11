@@ -245,7 +245,9 @@ impl InnerVisit for Attr {
             Attr::QPtr(attr) => match attr {
                 QPtrAttr::ToSpvPtrInput { input_idx: _, pointee }
                 | QPtrAttr::FromSpvPtrOutput { addr_space: _, pointee } => {
-                    visitor.visit_type_use(pointee.0);
+                    if let Some(pointee) = pointee {
+                        visitor.visit_type_use(pointee.0);
+                    }
                 }
 
                 QPtrAttr::Usage(usage) => usage.0.inner_visit_with(visitor),
@@ -360,14 +362,18 @@ impl<D: InnerVisit> InnerVisit for DeclDef<D> {
 
 impl InnerVisit for GlobalVarDecl {
     fn inner_visit_with<'a>(&'a self, visitor: &mut impl Visitor<'a>) {
-        let Self { attrs, type_of_ptr_to, shape, addr_space, def } = self;
+        let Self { attrs, type_of_ptr_to, data_type, shape, addr_space, def } = self;
 
         visitor.visit_attr_set_use(*attrs);
         visitor.visit_type_use(*type_of_ptr_to);
+        if let Some(data_type) = data_type {
+            visitor.visit_type_use(*data_type);
+        }
         if let Some(shape) = shape {
             match shape {
                 qptr::shapes::GlobalVarShape::TypedInterface(ty) => visitor.visit_type_use(*ty),
                 qptr::shapes::GlobalVarShape::Handles { .. }
+                | qptr::shapes::GlobalVarShape::Untyped
                 | qptr::shapes::GlobalVarShape::UntypedData(_) => {}
             }
         }

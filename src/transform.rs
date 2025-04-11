@@ -340,14 +340,14 @@ impl InnerTransform for Attr {
             Attr::QPtr(attr) => transform!({
                 attr -> match attr {
                     &QPtrAttr::ToSpvPtrInput { input_idx, pointee } => transform!({
-                        pointee -> transformer.transform_type_use(pointee.0).map(OrdAssertEq),
+                        pointee -> pointee.map(|pointee| transformer.transform_type_use(pointee.0).map(OrdAssertEq).map(Some)).unwrap_or(Transformed::Unchanged),
                     } => QPtrAttr::ToSpvPtrInput { input_idx, pointee }),
 
                     &QPtrAttr::FromSpvPtrOutput {
                         addr_space,
                         pointee,
                     } => transform!({
-                        pointee -> transformer.transform_type_use(pointee.0).map(OrdAssertEq),
+                        pointee -> pointee.map(|pointee| transformer.transform_type_use(pointee.0).map(OrdAssertEq).map(Some)).unwrap_or(Transformed::Unchanged),
                     } => QPtrAttr::FromSpvPtrOutput {
                         addr_space,
                         pointee,
@@ -494,16 +494,20 @@ impl<D: InnerInPlaceTransform> InnerInPlaceTransform for DeclDef<D> {
 
 impl InnerInPlaceTransform for GlobalVarDecl {
     fn inner_in_place_transform_with(&mut self, transformer: &mut impl Transformer) {
-        let Self { attrs, type_of_ptr_to, shape, addr_space, def } = self;
+        let Self { attrs, type_of_ptr_to, data_type, shape, addr_space, def } = self;
 
         transformer.transform_attr_set_use(*attrs).apply_to(attrs);
         transformer.transform_type_use(*type_of_ptr_to).apply_to(type_of_ptr_to);
+        if let Some(data_type) = data_type {
+            transformer.transform_type_use(*data_type).apply_to(data_type);
+        }
         if let Some(shape) = shape {
             match shape {
                 qptr::shapes::GlobalVarShape::TypedInterface(ty) => {
                     transformer.transform_type_use(*ty).apply_to(ty);
                 }
                 qptr::shapes::GlobalVarShape::Handles { .. }
+                | qptr::shapes::GlobalVarShape::Untyped
                 | qptr::shapes::GlobalVarShape::UntypedData(_) => {}
             }
         }

@@ -613,7 +613,9 @@ impl Module {
                 } else {
                     Seq::TypeConstOrGlobalVar
                 }
-            } else if opcode == wk.OpVariable && current_func_body.is_none() {
+            } else if (opcode == wk.OpVariable || opcode == wk.OpUntypedVariableKHR)
+                && current_func_body.is_none()
+            {
                 let global_var_id = inst.result_id.unwrap();
                 let type_of_ptr_to_global_var = result_type.unwrap();
 
@@ -628,10 +630,19 @@ impl Module {
                     }
                     _ => unreachable!(),
                 };
-                let initializer = match inst.ids[..] {
-                    [initializer] => Some(initializer),
-                    [] => None,
-                    _ => unreachable!(),
+                let (data_type, initializer) = if opcode == wk.OpUntypedVariableKHR {
+                    match inst.ids[..] {
+                        [data_type] => (Some(data_type), None),
+                        [data_type, initializer] => (Some(data_type), Some(initializer)),
+                        [] => (None, None),
+                        _ => unreachable!(),
+                    }
+                } else {
+                    match inst.ids[..] {
+                        [initializer] => (None, Some(initializer)),
+                        [] => (None, None),
+                        _ => unreachable!(),
+                    }
                 };
 
                 let initializer = initializer
@@ -644,6 +655,19 @@ impl Module {
                     .map_err(|descr| {
                         invalid(&format!(
                             "unsupported use of {descr} as the initializer of a global variable"
+                        ))
+                    })?;
+
+                let data_type = data_type
+                    .map(|id| match id_defs.get(&id) {
+                        Some(&IdDef::Type(ty)) => Ok(ty),
+                        Some(id_def) => Err(id_def.descr(&cx)),
+                        None => Err(format!("a forward reference to %{id}")),
+                    })
+                    .transpose()
+                    .map_err(|descr| {
+                        invalid(&format!(
+                            "unsupported use of {descr} as the data type of a global untyped variable"
                         ))
                     })?;
 
@@ -660,13 +684,17 @@ impl Module {
                     None => DeclDef::Present(GlobalVarDefBody { initializer }),
                 };
 
-                let global_var = module.global_vars.define(&cx, GlobalVarDecl {
-                    attrs: mem::take(&mut attrs),
-                    type_of_ptr_to: type_of_ptr_to_global_var,
-                    shape: None,
-                    addr_space: AddrSpace::SpvStorageClass(storage_class),
-                    def,
-                });
+                let global_var = module.global_vars.define(
+                    &cx,
+                    GlobalVarDecl {
+                        attrs: mem::take(&mut attrs),
+                        type_of_ptr_to: type_of_ptr_to_global_var,
+                        data_type, // TODO
+                        shape: None,
+                        addr_space: AddrSpace::SpvStorageClass(storage_class),
+                        def,
+                    },
+                );
                 let ptr_to_global_var = cx.intern(ConstDef {
                     attrs: AttrSet::default(),
                     ty: type_of_ptr_to_global_var,
@@ -749,14 +777,17 @@ impl Module {
                     }
                 };
 
-                let func = module.funcs.define(&cx, FuncDecl {
-                    attrs: mem::take(&mut attrs),
-                    ret_type: func_ret_type,
-                    params: func_type_param_types
-                        .map(|ty| FuncParam { attrs: AttrSet::default(), ty })
-                        .collect(),
-                    def,
-                });
+                let func = module.funcs.define(
+                    &cx,
+                    FuncDecl {
+                        attrs: mem::take(&mut attrs),
+                        ret_type: func_ret_type,
+                        params: func_type_param_types
+                            .map(|ty| FuncParam { attrs: AttrSet::default(), ty })
+                            .collect(),
+                        def,
+                    },
+                );
                 id_defs.insert(func_id, IdDef::Func(func));
 
                 current_func_body = Some(FuncBody { func_id, func, insts: vec![] });
@@ -927,11 +958,14 @@ impl Module {
                                         .control_regions
                                         .define(&cx, ControlRegionDef::default())
                                 };
-                                block_details.insert(block, BlockDetails {
-                                    label_id: id,
-                                    phi_count: 0,
-                                    cfgssa_inter_block_uses: Default::default(),
-                                });
+                                block_details.insert(
+                                    block,
+                                    BlockDetails {
+                                        label_id: id,
+                                        phi_count: 0,
+                                        cfgssa_inter_block_uses: Default::default(),
+                                    },
+                                );
                                 LocalIdDef::BlockLabel(block)
                             } else if opcode == wk.OpPhi {
                                 let (&current_block, block_details) = match block_details.last_mut()
@@ -1148,10 +1182,12 @@ impl Module {
                             // TODO(jwollen): In the future there might be instructions allowing pointer-type operands.
                             // For now just handle non-pointer types, as they don't need any additional analysis.
                             if let TypeKind::SpvInst { ref spv_inst, .. } = cx[ty].kind {
-                                if spv_inst.opcode == wk.OpTypePointer {
+                                if spv_inst.opcode == wk.OpTypePointer
+                                    || spv_inst.opcode == wk.OpTypeUntypedPointerKHR
+                                {
                                     return Err(invalid(
                                         "unsupported use of a pointer type as an operand for \
-                                        an instruction in a function"
+                                        an instruction in a function",
                                     ));
                                 }
                             }
@@ -1432,13 +1468,10 @@ impl Module {
                         .as_mut()
                         .unwrap()
                         .control_inst_on_exit_from
-                        .insert(current_block.region, cfg::ControlInst {
-                            attrs,
-                            kind,
-                            inputs,
-                            targets,
-                            target_inputs,
-                        });
+                        .insert(
+                            current_block.region,
+                            cfg::ControlInst { attrs, kind, inputs, targets, target_inputs },
+                        );
                 } else if opcode == wk.OpPhi {
                     if !current_block_control_region_def.children.is_empty() {
                         return Err(invalid(

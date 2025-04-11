@@ -569,6 +569,9 @@ pub struct GlobalVarDecl {
     // FIXME(eddyb) try to replace with value type (or at least have that too).
     pub type_of_ptr_to: Type,
 
+    // Data type of an `OpUntypedVariable`
+    pub data_type: Option<Type>,
+
     /// When `type_of_ptr_to` is `QPtr`, `shape` must be used to describe the
     /// global variable (see `GlobalVarShape`'s documentation for more details).
     pub shape: Option<qptr::shapes::GlobalVarShape>,
@@ -899,6 +902,13 @@ impl DataInstInput {
         match self {
             DataInstInput::Value(value) => value,
             _ => panic!("input is not a value"),
+        }
+    }
+
+    pub fn unwrap_type(self) -> Type {
+        match self {
+            DataInstInput::Type(ty) => ty,
+            _ => panic!("input is not a type"),
         }
     }
 }

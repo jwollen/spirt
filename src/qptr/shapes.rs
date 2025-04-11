@@ -11,6 +11,10 @@ use std::num::NonZeroU32;
 /// as regular function arguments", with `BuiltIn`+`Input` as a sole exception).
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub enum GlobalVarShape {
+    /// Unspecified shape of a `OpUntypedVariable` without data type.
+    /// TODO: Use `UntypedData` and make `MemLayout` a optional?.
+    Untyped,
+
     /// One or more (i.e. optionally arrayed) "abstract resource" `Handle`s
     /// (see `Handle` documentation for more on what it can represent).
     ///

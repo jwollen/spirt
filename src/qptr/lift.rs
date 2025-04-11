@@ -12,7 +12,7 @@ use crate::{
     Diag, DiagLevel, EntityDefs, EntityOrientedDenseMap, Func, FuncDecl, FxIndexMap, GlobalVar,
     GlobalVarDecl, Module, Type, TypeDef, TypeKind, TypeOrConst, Value, spv,
 };
-use smallvec::SmallVec;
+use smallvec::{SmallVec, smallvec};
 use std::cell::Cell;
 use std::mem;
 use std::num::NonZeroU32;
@@ -129,11 +129,11 @@ impl<'a> LiftToSpvPtrs<'a> {
                 };
                 (
                     storage_class,
-                    if fixed_count == Some(NonZeroU32::new(1).unwrap()) {
+                    Some(if fixed_count == Some(NonZeroU32::new(1).unwrap()) {
                         handle_type
                     } else {
                         self.spv_op_type_array(handle_type, fixed_count.map(|c| c.get()), None)?
-                    },
+                    }),
                 )
             }
             // FIXME(eddyb) validate usage against `layout` and/or expand
@@ -141,15 +141,21 @@ impl<'a> LiftToSpvPtrs<'a> {
             (
                 AddrSpace::SpvStorageClass(storage_class),
                 shapes::GlobalVarShape::UntypedData(_layout),
-            ) => (storage_class, self.pointee_type_for_usage(qptr_usage)?),
+            ) => (storage_class, Some(self.pointee_type_for_usage(qptr_usage)?)),
             (
                 AddrSpace::SpvStorageClass(storage_class),
                 shapes::GlobalVarShape::TypedInterface(ty),
-            ) => (storage_class, ty),
+            ) => (storage_class, Some(ty)),
+
+            (AddrSpace::SpvStorageClass(storage_class), shapes::GlobalVarShape::Untyped) => {
+                (storage_class, None)
+            }
 
             (
                 AddrSpace::Handles,
-                shapes::GlobalVarShape::UntypedData(_) | shapes::GlobalVarShape::TypedInterface(_),
+                shapes::GlobalVarShape::UntypedData(_)
+                | shapes::GlobalVarShape::TypedInterface(_)
+                | shapes::GlobalVarShape::Untyped,
             )
             | (AddrSpace::SpvStorageClass(_), shapes::GlobalVarShape::Handles { .. }) => {
                 return Err(LiftError(Diag::bug(["mismatched `addr_space` and `shape`".into()])));
@@ -181,20 +187,25 @@ impl<'a> LiftToSpvPtrs<'a> {
         }
     }
 
-    fn spv_ptr_type(&self, addr_space: AddrSpace, pointee_type: Type) -> Type {
+    fn spv_ptr_type(&self, addr_space: AddrSpace, pointee_type: Option<Type>) -> Type {
         let wk = self.wk;
 
         let storage_class = match addr_space {
             AddrSpace::Handles => unreachable!(),
             AddrSpace::SpvStorageClass(storage_class) => storage_class,
         };
-        self.cx.intern(TypeKind::SpvInst {
-            spv_inst: spv::Inst {
-                opcode: wk.OpTypePointer,
-                imms: [spv::Imm::Short(wk.StorageClass, storage_class)].into_iter().collect(),
-            },
-            type_and_const_inputs: [TypeOrConst::Type(pointee_type)].into_iter().collect(),
-        })
+        let imms = [spv::Imm::Short(wk.StorageClass, storage_class)].into_iter().collect();
+        if let Some(pointee_type) = pointee_type {
+            self.cx.intern(TypeKind::SpvInst {
+                spv_inst: spv::Inst { opcode: wk.OpTypePointer, imms },
+                type_and_const_inputs: smallvec![TypeOrConst::Type(pointee_type)],
+            })
+        } else {
+            self.cx.intern(TypeKind::SpvInst {
+                spv_inst: spv::Inst { opcode: wk.OpTypeUntypedPointerKHR, imms },
+                type_and_const_inputs: smallvec![],
+            })
+        }
     }
 
     fn pointee_type_for_usage(&self, usage: &QPtrUsage) -> Result<Type, LiftError> {
@@ -474,12 +485,10 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                                 .into_iter()
                                 .collect(),
                         }),
-                        output_type: Some(
-                            self.lifter.spv_ptr_type(
-                                AddrSpace::SpvStorageClass(wk.Function),
-                                pointee_type,
-                            ),
-                        ),
+                        output_type: Some(self.lifter.spv_ptr_type(
+                            AddrSpace::SpvStorageClass(wk.Function),
+                            Some(pointee_type),
+                        )),
                     }),
                     inputs: data_inst_def.inputs.clone(),
                 }
@@ -507,7 +516,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                     attrs: data_inst_def.attrs,
                     form: cx.intern(DataInstFormDef {
                         kind: DataInstKind::SpvInst(wk.OpAccessChain.into()),
-                        output_type: Some(self.lifter.spv_ptr_type(addr_space, handle_type)),
+                        output_type: Some(self.lifter.spv_ptr_type(addr_space, Some(handle_type))),
                     }),
                     inputs: data_inst_def.inputs.clone(),
                 }
@@ -682,7 +691,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                         form: cx.intern(DataInstFormDef {
                             kind: DataInstKind::SpvInst(wk.OpAccessChain.into()),
                             output_type: Some(
-                                self.lifter.spv_ptr_type(addr_space, layout.original_type),
+                                self.lifter.spv_ptr_type(addr_space, Some(layout.original_type)),
                             ),
                         }),
                         inputs: access_chain_inputs,
@@ -769,7 +778,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                     form: cx.intern(DataInstFormDef {
                         kind: DataInstKind::SpvInst(wk.OpAccessChain.into()),
                         output_type: Some(
-                            self.lifter.spv_ptr_type(addr_space, layout.original_type),
+                            self.lifter.spv_ptr_type(addr_space, Some(layout.original_type)),
                         ),
                     }),
                     inputs: access_chain_inputs,
@@ -793,7 +802,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                         ptr,
                         addr_space,
                         pointee_layout,
-                        access_type,
+                        Some(access_type),
                     )?
                     .map(|access_chain_data_inst_def| (input_idx, access_chain_data_inst_def))
                     .into_iter()
@@ -852,7 +861,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                             pointee: expected_pointee_type,
                         }) => {
                             let input_idx = usize::try_from(input_idx).unwrap();
-                            let expected_pointee_type = expected_pointee_type.0;
+                            let expected_pointee_type = expected_pointee_type.map(|p| p.0);
 
                             let input_ptr = data_inst_def.inputs[input_idx].unwrap_value();
                             let (input_ptr_addr_space, input_pointee_layout) =
@@ -872,7 +881,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                         }
                         Attr::QPtr(QPtrAttr::FromSpvPtrOutput { addr_space, pointee }) => {
                             assert!(from_spv_ptr_output.is_none());
-                            from_spv_ptr_output = Some((addr_space.0, pointee.0));
+                            from_spv_ptr_output = Some((addr_space.0, pointee.map(|p| p.0)));
                         }
                         _ => {}
                     }
@@ -939,9 +948,14 @@ impl LiftToSpvPtrInstsInFunc<'_> {
         ptr: Value,
         addr_space: AddrSpace,
         mut pointee_layout: TypeLayout,
-        access_type: Type,
+        access_type: Option<Type>,
     ) -> Result<Option<DataInstDef>, LiftError> {
         let wk = self.lifter.wk;
+
+        let Some(access_type ) = access_type else {
+            // TODO: Construct untyped access chain?
+            todo!()
+        };
 
         let access_layout = self.lifter.layout_of(access_type)?;
 
@@ -1038,7 +1052,7 @@ impl LiftToSpvPtrInstsInFunc<'_> {
                 attrs: Default::default(),
                 form: self.lifter.cx.intern(DataInstFormDef {
                     kind: DataInstKind::SpvInst(wk.OpAccessChain.into()),
-                    output_type: Some(self.lifter.spv_ptr_type(addr_space, access_type)),
+                    output_type: Some(self.lifter.spv_ptr_type(addr_space, Some(access_type))),
                 }),
                 inputs: access_chain_inputs,
             })

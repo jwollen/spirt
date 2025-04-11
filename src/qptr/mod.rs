@@ -33,7 +33,7 @@ pub enum QPtrAttr {
     /// (i.e. logical pointer semantics, unsuited for e.g. `OpPtrAccessChain`).
     //
     // FIXME(eddyb) reduce usage by modeling more of SPIR-V inside SPIR-T.
-    ToSpvPtrInput { input_idx: u32, pointee: OrdAssertEq<Type> },
+    ToSpvPtrInput { input_idx: u32, pointee: Option<OrdAssertEq<Type>> },
 
     /// When applied to a `DataInst` with a `QPtr`-typed output value,
     /// this describes the original `OpTypePointer` produced by an unknown
@@ -50,7 +50,7 @@ pub enum QPtrAttr {
     FromSpvPtrOutput {
         // FIXME(eddyb) should this use a special `spv::StorageClass` type?
         addr_space: OrdAssertEq<AddrSpace>,
-        pointee: OrdAssertEq<Type>,
+        pointee: Option<OrdAssertEq<Type>>,
     },
 
     /// When applied to a `QPtr`-typed `GlobalVar`, `DataInst`,
